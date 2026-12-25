@@ -15,7 +15,8 @@ import platform
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from melo_serve.catalog import Pick
@@ -48,6 +49,8 @@ class Fit:
     after_pct: float | None
     measured: bool
     reason: str
+    code: str = ""  # "" when nothing is worth saying (fits, estimate)
+    args: Mapping[str, float] = field(default_factory=dict)
 
     @property
     def loadable(self) -> bool:
@@ -147,10 +150,12 @@ def check(
 ) -> Fit:
     """The verdict for loading *pick* now; *freeing_gb* is what the switch stops."""
     if memory is None:
-        return Fit(UNKNOWN, None, None, False, "free memory is unknown")
+        return Fit(
+            UNKNOWN, None, None, False, "free memory is unknown", "memory_unknown"
+        )
     gb, measured = need_gb(pick, memory.total_gb)
     if gb is None:
-        return Fit(UNKNOWN, None, None, False, "its size is unknown")
+        return Fit(UNKNOWN, None, None, False, "its size is unknown", "size_unknown")
     after = min(100.0, memory.free_pct + (freeing_gb - gb) / memory.total_gb * 100)
     about = f"needs about {gb:.0f} GB" + ("" if measured else " (estimate)")
     if after < min_pct:
@@ -160,6 +165,20 @@ def check(
             after,
             measured,
             f"{about}; would leave {max(after, 0):.0f}% free",
+            "too_big",
+            {
+                "need_gb": gb,
+                # what this pick could use: free now plus what the switch stops,
+                # and never more than the Mac has (the stopped figure can be an estimate)
+                "free_gb": round(
+                    min(
+                        memory.total_gb,
+                        memory.total_gb * memory.free_pct / 100 + freeing_gb,
+                    ),
+                    1,
+                ),
+                "after_pct": round(max(after, 0.0), 1),
+            },
         )
     if after < floor_pct:  # measured or not: other heavy work has to wait
         return Fit(
@@ -168,6 +187,8 @@ def check(
             after,
             measured,
             f"{about}; leaves {after:.0f}% free, so other heavy work waits",
+            "tight",
+            {"need_gb": gb, "after_pct": round(after, 1)},
         )
     verdict = FITS if measured else ESTIMATE
     return Fit(verdict, gb, after, measured, f"{about}; leaves {after:.0f}% free")

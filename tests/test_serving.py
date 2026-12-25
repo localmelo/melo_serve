@@ -11,9 +11,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from melo_serve import cli, paths
+from melo_serve import cli, paths, state
 from melo_serve.client import Client, ControlError
-from tests.conftest import records, running
+from tests.conftest import fake_catalog, records, running
 
 
 async def test_starts_on_first_request_and_relays(tmp_path: Path) -> None:
@@ -214,6 +214,29 @@ async def test_idle_release_then_restart_after_a_crash(tmp_path: Path) -> None:
         ).status_code == 200
 
 
+async def test_the_picks_answer_has_codes_and_the_machine_block(tmp_path: Path) -> None:
+    async with running(tmp_path) as (_, front):
+        client = Client()
+        view = await asyncio.to_thread(client.picks)
+        served = view["machine"]["served"]
+        assert (served["chat"]["pick"], served["chat"]["loaded"]) == ("chat-a", False)
+        await front.post("/v1/chat/completions", json={"model": "chat-a"})
+        view = await asyncio.to_thread(client.picks)
+        machine = view["machine"]
+        assert machine["served"]["chat"] == {
+            "pick": "chat-a",
+            "mem_gb": 4.0,
+            "measured": True,
+            "loaded": True,
+        }
+        assert machine["served"]["embedding"]["pick"] == "embed-a"
+        assert machine["memory"]["total_bytes"] == 64 * 1024**3
+        found = {row["id"]: row for row in view["picks"]}
+        assert found["chat-b"]["problem_code"] is None
+        assert found["huge"]["problem_code"] == "too_big"
+        assert found["huge"]["problem_args"]["need_gb"] == 500.0
+
+
 async def test_cli_switches_lists_and_stops(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -227,3 +250,46 @@ async def test_cli_switches_lists_and_stops(
         )
         assert await asyncio.to_thread(cli.main, ["stop"]) == 0
     assert "melo_serve stopped." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("role", ["chat", "embedding"])
+async def test_a_saved_choice_of_a_removed_pick_gives_way_to_the_configured_one(
+    tmp_path: Path, role: str
+) -> None:
+    served = {"chat": "chat-b", "embedding": "embed-a"}[role]
+    catalog = fake_catalog(tmp_path / "names", tmp_path / "names.jsonl")
+    # Its name was retired by the switch away from it, before this start.
+    retired = [catalog.resolve(served).served_name]
+    gone = {"pick": "qwen3-8b-omlx", "model": "Qwen3-8B-4bit", "retired": retired}
+    state.write(paths.state_path(), {"schema": state.SCHEMA, "roles": {role: gone}})
+    configured = {"chat": "b", "embedding": "embed-a"}
+    path = {"chat": "/v1/chat/completions", "embedding": "/v1/embeddings"}[role]
+    body: dict[str, object] = {"messages": []} if role == "chat" else {"input": "x"}
+    async with running(tmp_path, picks=configured) as (engine, front):
+        now = (await front.get("/melo/v1/state")).json()["roles"][role]
+        assert now["pick"] == served
+        assert now["retired"] == ["Qwen3-8B-4bit"]
+        assert (await front.post(path, json=body)).status_code == 200
+        # A client that still names the old model is told the new one, as by a switch.
+        reply = await front.post(path, json={**body, "model": "Qwen3-8B-4bit"})
+        assert reply.status_code == 409
+        assert reply.json()["error"]["type"] == "model_switched"
+        assert reply.json()["error"]["current"] == now["model"]
+
+
+async def test_a_saved_choice_of_a_removed_pick_asks_for_a_new_one(
+    tmp_path: Path,
+) -> None:
+    gone = {"pick": "qwen3-8b-omlx"}
+    state.write(paths.state_path(), {"schema": state.SCHEMA, "roles": {"chat": gone}})
+    # config.toml may name a removed pick too.
+    async with running(tmp_path, picks={"chat": "8b"}) as (engine, front):
+        reply = await front.post("/v1/chat/completions", json={"messages": []})
+        assert reply.status_code == 503
+        assert reply.json()["error"] == {
+            "type": "no_model",
+            "message": "no chat model is chosen; run melo-serve use <pick>",
+        }
+        assert (await front.get("/melo/v1/state")).json()["roles"]["chat"] is None
+        with pytest.raises(ControlError, match="no pick is called 'qwen3-8b-omlx'"):
+            await asyncio.to_thread(Client().switch, "qwen3-8b-omlx")

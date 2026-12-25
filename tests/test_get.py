@@ -21,18 +21,17 @@ from melo_serve import catalog, cli, fit, get, paths, settings
 from melo_serve.adapters import omlx
 from melo_serve.adapters.splash import SplashAdapter
 
-PICK = "4b"  # qwen3-4b-omlx
-NAME = "Qwen3 4B Instruct"
-REPO = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
+PICK = "qwen4"  # qwen4-35b-a3b-omlx
+NAME = "Qwen4 35B-A3B"
+REPO = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 TOTAL = 6 * fit.GIB  # what the fake hub says the repo weighs
-GGUF, DRAFT = "unsloth/Qwen3.8-27B-GGUF", "incoai/Qwen3.8-27B-DFlash2"
-WANTED = ["Qwen3.8-27B-UD-Q4_K_M.gguf", "mmproj-BF16.gguf"]  # the 27b's files of GGUF
-SPLASH_REPOS = {  # the repo holds another quantization too
-    GGUF: {
-        WANTED[0]: 20 * fit.GIB,
-        "Qwen3.8-27B-Q8_0.gguf": 28 * fit.GIB,
-        WANTED[1]: fit.GIB,
-    },
+GGUF = "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"
+DRAFT = "incoai/Qwen3.8-Flash-Next-DFlash2"
+MODEL, MMPROJ = "IQ3_XXS/m.gguf", "mmproj-Qwen3.8-Flash-Next-BF16.gguf"
+OTHER = "Q8_0/a.gguf"  # another quantization in the same repo
+PATTERNS = ["IQ3_XXS/*", MMPROJ]  # what flash-next takes of GGUF
+SPLASH_REPOS = {
+    GGUF: {MODEL: 20 * fit.GIB, OTHER: 28 * fit.GIB, MMPROJ: fit.GIB},
     DRAFT: {"config.json": 1, "model.safetensors": 2 * fit.GIB},
 }
 
@@ -129,21 +128,21 @@ def test_a_download_reports_progress_and_remembers_the_cache(
 ) -> None:
     fake, hf = hub
     paths.config_path().parent.mkdir(parents=True)
-    paths.config_path().write_text('port = 8999\n\n[picks]\nchat = "27b"\n')
+    paths.config_path().write_text('port = 8999\n\n[picks]\nchat = "fn"\n')
     code, events, _ = run_get(capsys, "--json")
     assert code == 0 and fake.calls == [(REPO, None)]
     states = [e["state"] for e in events]
     assert states[0] == "done" and events[0]["item"] == "config:hf_home"
     assert (events[1]["item"], states[1]) == ("backend:omlx", "skipped")
     assert set(states[2:-1]) == {"running"} and states[-1] == "done"
-    assert all(e["item"] == "model:qwen3-4b-omlx" for e in events[2:])
+    assert all(e["item"] == "model:qwen4-35b-a3b-omlx" for e in events[2:])
     assert all(e["total_bytes"] == TOTAL for e in events[2:])
     assert events[-1] == {
-        "item": "model:qwen3-4b-omlx", "state": "done", "done_bytes": TOTAL,
+        "item": "model:qwen4-35b-a3b-omlx", "state": "done", "done_bytes": TOTAL,
         "total_bytes": TOTAL, "line": f"downloaded {NAME} into {hf}",
     }  # fmt: skip
     config = settings.load()
-    assert (config.hf_home, config.port, config.chat) == (str(hf), 8999, "27b")
+    assert (config.hf_home, config.port, config.chat) == (str(hf), 8999, "fn")
     assert os.environ["HF_HUB_DISABLE_TELEMETRY"] == "1"  # no agent name, no dotfile
     code, events, _ = run_get(capsys, "--json")  # again: the model is there
     assert code == 0 and fake.calls == [(REPO, None)]
@@ -164,7 +163,7 @@ def test_a_complete_model_is_skipped_and_a_new_cache_folder_is_remembered(
     fake.hf = elsewhere
     fake.write_snapshot()
     paths.config_path().parent.mkdir(parents=True)
-    paths.config_path().write_text('hf_home = "/old"\n[picks]\nchat = "27b"\n')
+    paths.config_path().write_text('hf_home = "/old"\n[picks]\nchat = "fn"\n')
     code, _, out = run_get(capsys, "--hf-home", str(elsewhere))
     assert code == 0 and fake.calls == []
     assert out.splitlines() == [
@@ -172,7 +171,7 @@ def test_a_complete_model_is_skipped_and_a_new_cache_folder_is_remembered(
         f"oMLX: already installed ({omlx.VERSION}), skipped",
         f"{NAME}: already downloaded, skipped",
     ]
-    assert settings.load().hf_home == str(elsewhere) and settings.load().chat == "27b"
+    assert settings.load().hf_home == str(elsewhere) and settings.load().chat == "fn"
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "other"))  # not <hf_home>/hub
     code, _, out = run_get(capsys, "--hf-home", str(elsewhere))
     assert code == 2 and out.startswith("failed: HF_HUB_CACHE is ")
@@ -252,7 +251,7 @@ def test_stopping_aborts_the_xet_session_and_says_how_to_continue(
 def test_a_symlinked_config_is_written_through(tmp_path: Path) -> None:
     real, link = tmp_path / "dotfiles" / "config.toml", tmp_path / "config.toml"
     real.parent.mkdir()
-    real.write_bytes(b"port = 8999\r\n# the picks\r\n[picks]\r\nchat = '27b'\r\n")
+    real.write_bytes(b"port = 8999\r\n# the picks\r\n[picks]\r\nchat = 'fn'\r\n")
     real.chmod(0o600)
     link.symlink_to(real)
     settings.save_hf_home("/tmp/models \U0001f600", link)
@@ -261,7 +260,7 @@ def test_a_symlinked_config_is_written_through(tmp_path: Path) -> None:
         b'port = 8999\r\n# the picks\r\nhf_home = "/tmp/models'
     )
     config = settings.load(link)
-    assert (config.hf_home, config.chat) == ("/tmp/models \U0001f600", "27b")
+    assert (config.hf_home, config.chat) == ("/tmp/models \U0001f600", "fn")
 
 
 def test_the_cache_folder_is_made_absolute_and_a_bad_home_is_refused(
@@ -282,6 +281,94 @@ def test_the_cache_folder_is_made_absolute_and_a_bad_home_is_refused(
     )
 
 
+@pytest.mark.parametrize("gone", ["qwen3-8b-omlx", "8b", "4b", "27b"])
+def test_getting_a_removed_pick_is_one_line(
+    hub: tuple[FakeHub, Path], capsys: pytest.CaptureFixture[str], gone: str
+) -> None:
+    assert cli.main(["get", gone]) == 2
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 1 and out[0].startswith(f"failed: no pick is called '{gone}'")
+    assert out[0].endswith("; nothing was downloaded") and hub[0].calls == []
+
+
+def old_omlx(tmp_path: Path, version: str) -> str:
+    """The hub fixture's oMLX now says *version* (``""``: nothing readable);
+    returns where it is, as shown."""
+    command = tmp_path / "bin" / "omlx"
+    said = f"omlx {version}" if version else "omlx: cannot start"
+    command.write_text(f"#!/bin/sh\necho {said}\n")
+    return paths.tilde(command)
+
+
+@pytest.mark.parametrize(
+    ("version", "picks", "needs", "names"),
+    [
+        ("0.7.3", ["qwen4"], "0.8.5", "Qwen4 35B-A3B"),
+        ("0.7.3", ["glimmer", "embed"], "0.8.8", "Muse Glimmer 1.5 30B"),
+        ("0.7.3", ["qwen4", "glimmer"], "0.8.8",
+         "Qwen4 35B-A3B and Muse Glimmer 1.5 30B"),
+        ("0.8.7", ["qwen4", "glimmer"], "0.8.8", "Muse Glimmer 1.5 30B"),
+        ("", ["qwen4", "embed"], "0.8.5", "Qwen4 35B-A3B"),
+    ],
+    ids=["one pick", "with the embedding", "both", "one of two", "no version"],
+)  # fmt: skip
+@pytest.mark.parametrize("skip", [[], ["--skip", "backend:omlx"]], ids=["", "skip"])
+def test_an_omlx_too_old_for_a_pick_is_refused_before_any_download(
+    hub: tuple[FakeHub, Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    version: str,
+    picks: list[str],
+    needs: str,
+    names: str,
+    skip: list[str],
+) -> None:
+    fake, hf = hub
+    where = old_omlx(tmp_path, version)
+    releases = "https://github.com/jundot/omlx/releases"
+    why = (
+        f"Updating oMLX {version} ({where}) to {needs} or later ({releases}) "
+        f"would allow {names}"
+    )
+    if not version:
+        why = (
+            f"oMLX ({where}) cannot be used for {names}: its version could not be "
+            f"read, and {needs} or later is needed ({releases})"
+        )
+    assert cli.main(["get", *picks, *skip, "--json"]) == 2
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert events == [
+        {
+            "item": "backend:omlx",
+            "state": "failed",
+            "line": f"failed: {why}; nothing was downloaded",
+        }
+    ]
+    assert fake.calls == [] and not hf.exists() and not paths.config_path().exists()
+
+
+def test_a_model_already_there_is_refused_too_and_a_skipped_one_is_not(
+    hub: tuple[FakeHub, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake, _ = hub
+    fake.write_snapshot()  # qwen4 is downloaded
+    old_omlx(tmp_path, "0.7.3")
+    code, _, out = run_get(capsys)
+    assert code == 2 and out.startswith("oMLX: failed: Updating oMLX 0.7.3 (")
+    code, _, out = run_get(capsys, "--skip", "model:qwen4-35b-a3b-omlx")
+    assert code == 0 and "skipped (you chose to skip it)" in out and fake.calls == []
+
+
+@pytest.mark.parametrize("says", ["0.8.5", "0.8.9"])
+def test_an_omlx_new_enough_is_not_refused(
+    hub: tuple[FakeHub, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    says: str,
+) -> None:  # fmt: skip
+    old_omlx(tmp_path, says)
+    code, _, _ = run_get(capsys)
+    assert code == 0 and hub[0].calls == [(REPO, None)]
+
+
 def splash_mac(tmp_path: Path) -> Path:
     """A Splash that is installed, with an empty models folder; returns that folder."""
     command, models = tmp_path / "bin" / "splash", tmp_path / "splash"
@@ -299,16 +386,16 @@ def test_a_splash_model_is_downloaded_repo_by_repo_and_only_then_is_there(
 ) -> None:
     fake, hf = hub
     splash_mac(tmp_path)
-    pick, config = catalog.load().resolve("27b"), settings.load()
+    pick, config = catalog.load().resolve("fn"), settings.load()
     adapter = SplashAdapter()
     assert "not downloaded" in adapter.installed(pick, config)
-    code = cli.main(["get", "27b", "--json"])
+    code = cli.main(["get", "fn", "--json"])
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert code == 0 and fake.calls == [
-        (GGUF, WANTED),
+        (GGUF, PATTERNS),
         (DRAFT, list(SPLASH_REPOS[DRAFT])),
     ]
-    size = sum(SPLASH_REPOS[GGUF][n] for n in WANTED) + sum(
+    size = sum(SPLASH_REPOS[GGUF][n] for n in (MODEL, MMPROJ)) + sum(
         SPLASH_REPOS[DRAFT].values()
     )
     assert size < sum(sum(r.values()) for r in SPLASH_REPOS.values())  # not the Q8
@@ -318,12 +405,12 @@ def test_a_splash_model_is_downloaded_repo_by_repo_and_only_then_is_there(
     assert not (
         hf
         / "hub"
-        / "models--unsloth--Qwen3.8-27B-GGUF"
+        / ("models--" + GGUF.replace("/", "--"))
         / "snapshots"
         / "rev1"
-        / "Qwen3.8-27B-Q8_0.gguf"
+        / OTHER
     ).exists()
-    code = cli.main(["get", "27b", "--json"])  # again: it is there
+    code = cli.main(["get", "fn", "--json"])  # again: it is there
     assert code == 0 and len(fake.calls) == 2
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["state"] == "skipped"
 
@@ -333,24 +420,24 @@ def test_a_part_of_a_splash_model_is_not_there_and_get_goes_on_with_it(
 ) -> None:
     fake, hf = hub
     splash_mac(tmp_path)
-    pick, config = catalog.load().resolve("27b"), settings.load()
+    pick, config = catalog.load().resolve("fn"), settings.load()
     adapter = SplashAdapter()
     fake.write_snapshot(DRAFT)
-    fake.write_snapshot(GGUF, [WANTED[0], "Qwen3.8-27B-Q8_0.gguf"])  # no mmproj
+    fake.write_snapshot(GGUF, [MODEL, OTHER])  # no mmproj
     assert "not downloaded" in adapter.installed(pick, config)
     assert adapter.cached_bytes(pick, config) == 3000  # the Q8 does not count
     link = (
         hf
         / "hub"
-        / "models--unsloth--Qwen3.8-27B-GGUF"
+        / ("models--" + GGUF.replace("/", "--"))
         / "snapshots"
         / "rev1"
-        / WANTED[1]
+        / MMPROJ
     )
     link.symlink_to("../../blobs/gone")  # a link to a blob that is not there
     assert "not downloaded" in adapter.installed(pick, config)
     link.unlink()
-    code = cli.main(["get", "27b", "--json"])
+    code = cli.main(["get", "fn", "--json"])
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     first = next(e for e in events if e["state"] == "running")
     assert code == 0 and first["done_bytes"] == 3000  # it starts from what is there
@@ -370,6 +457,7 @@ def test_a_splash_pick_without_a_file_list_is_refused_unless_its_model_is_there(
         "mine: failed: me/x:Q8 is not a Hugging Face repo to download; nothing was downloaded\n"
     )
     (models / "me/x:Q8").mkdir(parents=True)
+    (models / "me/x:Q8" / "model.gguf").write_bytes(b"x")
     assert cli.main(["get", "mine"]) == 0 and hub[0].calls == []
 
 
@@ -379,9 +467,9 @@ def test_a_stop_between_two_repos_stops_the_pick(
     fake, _ = hub
     splash_mac(tmp_path)
     fake.behaviour = lambda bar: os.kill(os.getpid(), signal.SIGTERM)
-    code = cli.main(["get", "27b", "--json"])
+    code = cli.main(["get", "fn", "--json"])
     last = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert code == 130 and fake.calls == [(GGUF, WANTED)]
+    assert code == 130 and fake.calls == [(GGUF, PATTERNS)]
     assert (
         last["line"].startswith("Stopped at ")
         and "finished files are kept" in last["line"]
@@ -399,11 +487,32 @@ def test_a_stop_during_xet_is_a_stop_and_bytes_in_memory_show_as_progress(
         raise RuntimeError("Operation cancelled: Task cancelled")
 
     fake.behaviour = xet
-    code = cli.main(["get", "4b", "--skip", "backend:omlx", "--json"])
+    code = cli.main(["get", PICK, "--skip", "backend:omlx", "--json"])
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert code == 130 and events[-1]["line"].startswith("Stopped at ")
     came = [e["done_bytes"] for e in events if e["state"] == "running"]
     assert max(came) >= TOTAL // 2
+
+
+def test_the_hubs_two_byte_bars_count_the_same_bytes_once(
+    hub: tuple[FakeHub, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The Hub's library feeds two bars: what came over the network and what was put
+    together from it. Their sum filled the progress bar at half of the download."""
+    fake, _ = hub
+
+    def both(bar: Any) -> None:
+        other = type(bar)(name="huggingface_hub.snapshot_download.transfer", unit="B")
+        for _ in range(4):
+            other.update(TOTAL // 8)
+            bar.update(TOTAL // 8)
+        raise RuntimeError("the network is gone")
+
+    fake.behaviour = both
+    assert cli.main(["get", PICK, "--skip", "backend:omlx", "--json"]) == 1
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    came = [e["done_bytes"] for e in events if e["state"] == "running"]
+    assert came == sorted(came) and TOTAL // 2 <= max(came) <= TOTAL // 2 + 10
 
 
 def test_the_cache_is_read_as_the_hub_lays_it_out(tmp_path: Path) -> None:

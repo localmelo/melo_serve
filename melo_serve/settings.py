@@ -11,7 +11,7 @@ Every key is optional::
     start_timeout = "20m"       # how long a model may take to load
 
     [picks]                     # what each role serves, by pick id or alias
-    chat = "27b"
+    chat = "qwen4"
     embedding = "embed"
 
     [backends.omlx]             # command, env, models_dir (Splash)

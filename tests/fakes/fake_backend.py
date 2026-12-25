@@ -8,6 +8,14 @@ streamed in chunks as the real ones stream) and embeddings, and frees memory on
 the backend's own route.
 FAKE_RECORD names a file that gets one JSON line per request; FAKE_FAIL=start
 exits at once; FAKE_CHUNKS and FAKE_CHUNK_S shape a streamed reply.
+
+The context length is where the real ones tell it: oMLX's ``GET /v1/models/status``
+has ``{"models": [...]}`` with a ``max_context_window`` for each model, Splash's
+``GET /v1/models`` has ``{"data": [...]}`` with a ``context_length``.
+FAKE_STATUS_FILE names a JSON file read at every request of that route that says
+what to answer instead: ``body`` (any JSON), ``status``,
+``raw`` (text sent as is), ``hang`` (never answers), ``endless`` (never stops
+writing) or ``drop`` (closes the connection).
 """
 
 from __future__ import annotations
@@ -49,6 +57,11 @@ def options() -> tuple[str, int, list[str], str]:
 KIND, PORT, MODELS, KEY = options()
 RECORD = os.environ.get("FAKE_RECORD", "")
 LOCK = threading.Lock()
+STATUS_ROUTES = {"omlx": "/v1/models/status", "splash": "/v1/models"}
+LENGTHS = {
+    "omlx": ("models", "max_context_window"),
+    "splash": ("data", "context_length"),
+}
 
 
 def record(**entry: object) -> None:
@@ -81,7 +94,52 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def status_route(self) -> None:
+        """The route with the context length, or what FAKE_STATUS_FILE says instead."""
+        record(path=self.path, auth=self.headers.get("Authorization"), served=MODELS[0])
+        if not self.authorized():
+            return
+        spec: dict[str, object] = {}
+        path = os.environ.get("FAKE_STATUS_FILE", "")
+        if path and Path(path).exists():
+            spec = json.loads(Path(path).read_text(encoding="utf-8"))
+        if spec.get("hang"):
+            time.sleep(60)
+            return
+        if spec.get("drop"):
+            self.close_connection = True
+            return
+        if spec.get("endless"):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                while True:
+                    self.chunk(b" " * 1024)
+                    time.sleep(0.02)
+            except OSError:
+                return
+        status = int(spec.get("status", 200))  # type: ignore[call-overload]
+        if "raw" in spec:
+            body = str(spec["raw"]).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        key, field = LENGTHS[KIND]
+        default = {
+            key: [
+                {"id": MODELS[0], field: 8192, "model_path": "/secret"},
+                {"id": "other-model", field: 999},
+            ]
+        }
+        self.reply(status, spec.get("body", default))
+
     def do_GET(self) -> None:
+        if self.path == STATUS_ROUTES[KIND]:
+            return self.status_route()
         if self.path in ("/health", "/ready"):
             return self.reply(200, {"status": "ok"})
         if self.path == "/v1/models" and self.authorized():

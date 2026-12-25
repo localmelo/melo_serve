@@ -15,49 +15,41 @@
   "reason": "",
   "reason_hint": "",
   "pick": {
-    "id": "qwen3.8-27b-splash",
-    "name": "Qwen3.8 27B",
-    "backend": "splash",
-    "fit": "estimate"
+    "id": "qwen4-35b-a3b-omlx",
+    "name": "Qwen4 35B-A3B",
+    "backend": "omlx",
+    "fit": "estimate",
+    "summary": "fast"
   },
   "items": [
     {
-      "id": "backend:splash",
-      "kind": "backend",
-      "name": "Splash 1.5.0",
-      "via": "homebrew",
-      "size_bytes": 264000000,
-      "dest": "/opt/homebrew",
-      "state": "todo"
-    },
-    {
       "id": "backend:omlx",
       "kind": "backend",
-      "name": "oMLX 0.7.3",
+      "name": "oMLX 0.8.9",
       "via": "dmg",
-      "size_bytes": 881239063,
+      "size_bytes": 405651272,
       "dest": "~/Applications/oMLX.app",
       "state": "todo",
-      "sha256": "2acfde41aeac0b022dbca803ca109437f3ccaf0c33f3415881526b985bee86f2",
-      "file": "oMLX-0.7.3-macos26-27.dmg"
+      "sha256": "a8d48a76ebf0253cea0bbca61ebe8d3c39af0c19877b63ffca7676080a6264f9",
+      "file": "oMLX-0.8.9-macos26-27.dmg"
     },
     {
-      "id": "model:qwen3.8-27b-splash",
+      "id": "model:qwen4-35b-a3b-omlx",
       "kind": "model",
-      "name": "Qwen3.8 27B",
+      "name": "Qwen4 35B-A3B",
       "via": "huggingface",
-      "size_bytes": 22764000000,
+      "size_bytes": 35200000000,
       "dest": "~/models/huggingface",
       "state": "todo",
       "role": "chat",
-      "backend": "splash"
+      "backend": "omlx"
     },
     {
       "id": "model:qwen3-embedding-0.6b-omlx",
       "kind": "model",
       "name": "Qwen3 Embedding 0.6B",
       "via": "huggingface",
-      "size_bytes": 1288490189,
+      "size_bytes": 1200000000,
       "dest": "~/models/huggingface",
       "state": "partial",
       "role": "embedding",
@@ -65,13 +57,24 @@
       "backend": "omlx"
     }
   ],
-  "download_bytes": 24897729252,
+  "download_bytes": 36305651272,
   "enough_disk": true,
   "alternatives": [
     {
-      "id": "qwen3-8b-omlx",
-      "name": "Qwen3 8B",
-      "backend": "omlx"
+      "id": "muse-glimmer-1.5-30b-omlx",
+      "name": "Muse Glimmer 1.5 30B",
+      "backend": "omlx",
+      "summary": "stronger at long tasks, slower",
+      "size_bytes": 19500000000,
+      "fit": "estimate"
+    },
+    {
+      "id": "qwen3.8-flash-next-splash",
+      "name": "Qwen3.8 Flash-Next",
+      "backend": "splash",
+      "summary": "fastest; best run alone",
+      "size_bytes": 78400000000,
+      "fit": "estimate"
     }
   ]
 }

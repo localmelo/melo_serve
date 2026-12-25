@@ -1,6 +1,6 @@
 """Backend adapters, by key."""
 
-from melo_serve.adapters.base import Adapter, Install, InstallPlan, Launch
+from melo_serve.adapters.base import Adapter, Install, InstallPlan, Launch, Problem
 from melo_serve.adapters.omlx import OmlxAdapter
 from melo_serve.adapters.splash import SplashAdapter
 
@@ -15,6 +15,7 @@ __all__ = [
     "InstallPlan",
     "Launch",
     "OmlxAdapter",
+    "Problem",
     "SplashAdapter",
     "default_adapters",
 ]

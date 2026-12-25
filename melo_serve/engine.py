@@ -30,8 +30,8 @@ from typing import Any
 
 import aiohttp
 
-from melo_serve import __version__, fit, paths, procs, state
-from melo_serve.adapters import Adapter
+from melo_serve import __version__, fit, machine, paths, procs, state
+from melo_serve.adapters import Adapter, Problem
 from melo_serve.catalog import ROLES, Catalog, Pick, UnknownPick
 from melo_serve.settings import Settings
 
@@ -40,6 +40,10 @@ log = logging.getLogger("melo_serve")
 RETRY_AFTER_FAILURE_S = 30.0
 CONTROL_TIMEOUT = aiohttp.ClientTimeout(total=30)  # readiness and release calls
 SHUTDOWN_DRAIN_S = 3.0
+# The whole ask, reply read. The app reads the status route with a 1 s limit, so the
+# front's reply must come well inside it whatever the backend does.
+CONTEXT_TIMEOUT = aiohttp.ClientTimeout(total=0.5)
+CONTEXT_MAX_BYTES = 1 << 20
 
 
 class EngineError(Exception):
@@ -108,6 +112,7 @@ def pick_rows(
 ) -> dict[str, Any]:
     """Every pick with its fit now; *current* maps a role to (pick, loaded)."""
     rows = []
+    shared: dict[str, int] = {}  # real path -> bytes, over every downloaded pick
     for pick in catalog.all():
         serving, loaded = current.get(pick.role, (None, False))
         freeing = 0.0
@@ -121,16 +126,30 @@ def pick_rows(
             floor_pct=settings.floor_pct,
             min_pct=settings.min_pct,
         )
+        problem = (
+            adapter.diagnose(pick, settings)
+            if adapter
+            else Problem(
+                "backend_missing", f"melo_serve has no backend called {pick.backend}"
+            )
+        )
+        sizes = (
+            machine.file_sizes(adapter.model_files(pick, settings))
+            if adapter and problem is None
+            else {}
+        )
+        shared.update(sizes)
+        catalogue = machine.catalogue_bytes(pick)
         rows.append(
             {
                 **pick.to_json(),
                 "backend_name": adapter.name if adapter else pick.backend,
                 "current": serving is not None and serving.id == pick.id,
-                "problem": (
-                    adapter.installed(pick, settings)
-                    if adapter
-                    else f"melo_serve has no backend called {pick.backend}"
-                ),
+                "problem": problem.text if problem else "",
+                "problem_code": (problem.code if problem else checked.code) or None,
+                "problem_args": dict(problem.args if problem else checked.args),
+                "disk_bytes": sum(sizes.values()) if sizes else catalogue,
+                "disk_exact": bool(sizes),
                 "fit": checked.to_json(),
             }
         )
@@ -140,6 +159,13 @@ def pick_rows(
             if memory is None
             else {"total_gb": round(memory.total_gb), "free_pct": memory.free_pct}
         ),
+        "machine": {
+            "memory": machine.memory_block(memory),
+            "served": machine.served_block(current, memory),
+            "disk": machine.disk_block(
+                settings.resolved_hf_home(), sum(shared.values())
+            ),
+        },
         "picks": rows,
     }
 
@@ -267,26 +293,42 @@ class Engine:
         )
 
     def restore(self, saved: Mapping[str, Any] | None) -> None:
-        """Select what was served last (else the configured picks), loading nothing."""
-        wanted = {"chat": self.settings.chat, "embedding": self.settings.embedding}
+        """Select what was served last (else the configured picks), loading nothing.
+
+        A saved pick that cannot be selected any more, such as one that left the
+        catalog, gives way to the configured one, as a switch: its served name is
+        retired.
+        """
+        configured = {"chat": self.settings.chat, "embedding": self.settings.embedding}
+        last: dict[str, Mapping[str, Any]] = {}
         if saved:
             self.generation = int(saved.get("generation") or 0)
             for role, entry in (saved.get("roles") or {}).items():
                 if role in self.slots and isinstance(entry, dict):
-                    wanted[role] = entry.get("pick") or wanted[role]
+                    last[role] = entry
                     self.slots[role].retired = set(entry.get("retired") or ())
-        for role, name in wanted.items():
-            if not name:
-                continue
-            try:
-                pick = self.catalog.resolve(name)
-            except UnknownPick:
-                log.warning("the %s pick %r is not in the catalog", role, name)
-                continue
-            if pick.role != role:
-                log.warning("%s is a %s pick, not a %s one", pick.id, pick.role, role)
-                continue
-            self.slots[role].pick = pick
+        for role, slot in self.slots.items():
+            entry = last.get(role, {})
+            names = (entry.get("pick"), configured[role])
+            found = (self._pick_for(role, name) for name in names if name)
+            slot.pick = next((pick for pick in found if pick), None)
+            served = entry.get("model")
+            if slot.pick:
+                if served:
+                    slot.retired.add(served)
+                slot.retired.discard(slot.pick.served_name)
+
+    def _pick_for(self, role: str, name: str) -> Pick | None:
+        """The pick called *name*, when it is one for *role*."""
+        try:
+            pick = self.catalog.resolve(name)
+        except UnknownPick:
+            log.warning("the %s pick %r is not in the catalog", role, name)
+            return None
+        if pick.role != role:
+            log.warning("%s is a %s pick, not a %s one", pick.id, pick.role, role)
+            return None
+        return pick
 
     async def clean_orphans(self, saved: Mapping[str, Any] | None) -> None:
         """Stop backends that an earlier run left behind when it died."""
@@ -369,6 +411,47 @@ class Engine:
         return Upstream(
             inst.base, self.adapters[inst.pick.backend].auth(inst.key), model
         )
+
+    async def context_length(self, role: str) -> int | None:
+        """The context window the *role*'s backend runs its model with now, or None.
+
+        One request, with the backend's key and within ``CONTEXT_TIMEOUT``, and only
+        of a backend that is ready and whose adapter knows where to ask; anything but
+        a positive int in a good reply is None, and so is an answer for a model the
+        slot no longer serves. Nothing is kept: the backend lowers the number once it
+        has loaded the model, so each ask reads it again.
+        """
+        slot = self.slots[role]
+        inst, generation = slot.instance, self.generation
+        if inst is None or not slot.ready() or slot.pick is not inst.pick:
+            return None
+        adapter = self.adapters[inst.pick.backend]
+        path = adapter.context_path()
+        if not path:
+            return None
+        try:
+            # (aiohttp itself sends a GET once more when the backend drops the
+            # connection without any reply; the same time limit covers both.)
+            async with self.http.get(
+                inst.base + path,
+                headers=adapter.auth(inst.key),
+                timeout=CONTEXT_TIMEOUT,
+                allow_redirects=False,
+                skip_auto_headers=("Accept-Encoding",),
+            ) as response:
+                if response.status != 200:
+                    return None
+                raw = bytearray()
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    raw += chunk
+                    if len(raw) > CONTEXT_MAX_BYTES:
+                        return None
+            reply = json.loads(raw)
+        except (aiohttp.ClientError, OSError, TimeoutError, ValueError, RecursionError):
+            return None
+        if slot.instance is not inst or self.generation != generation:
+            return None  # a switch came in while it was asked
+        return adapter.context_length(reply, inst.pick)
 
     def done(self, role: str) -> None:
         slot = self.slots[role]
@@ -534,7 +617,10 @@ class Engine:
         while True:
             with contextlib.suppress(aiohttp.ClientError, OSError):
                 async with self.http.get(
-                    url, headers=headers, timeout=CONTROL_TIMEOUT
+                    url,
+                    headers=headers,
+                    timeout=CONTROL_TIMEOUT,
+                    allow_redirects=False,
                 ) as response:
                     if response.status == 200:
                         return
@@ -572,6 +658,7 @@ class Engine:
             json=body,
             headers=adapter.auth(inst.key),
             timeout=aiohttp.ClientTimeout(total=self.settings.start_timeout_s),
+            allow_redirects=False,
         ) as response:
             status, raw = response.status, await response.read()
         if status != 200:
@@ -734,6 +821,7 @@ class Engine:
                         inst.base + path,
                         headers=adapter.auth(inst.key),
                         timeout=CONTROL_TIMEOUT,
+                        allow_redirects=False,
                     ) as response:
                         response.raise_for_status()
                 except (aiohttp.ClientError, OSError) as exc:

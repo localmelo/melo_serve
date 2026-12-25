@@ -402,6 +402,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return COMMANDS[args.command or "status"](args, settings, overrides)
+    except catalog_module.CatalogError as exc:
+        print(f"melo-serve: {exc}", file=sys.stderr)
+        return 2
     except NotRunning:
         print("melo_serve is not running. Start it with: melo-serve up")
         return 1

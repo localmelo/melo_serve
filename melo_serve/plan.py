@@ -21,6 +21,7 @@ from melo_serve import fit, paths
 from melo_serve.adapters.base import Adapter, Install, InstallPlan
 from melo_serve.catalog import Catalog, Pick
 from melo_serve.fit import GIB, MARGIN_BYTES, size_text
+from melo_serve.machine import catalogue_bytes
 from melo_serve.settings import Settings
 
 SCHEMA = "melo_serve.plan/1"
@@ -114,7 +115,7 @@ def _backend_item(
 def _model_item(
     pick: Pick, adapter: Adapter, settings: Settings, machine: Machine
 ) -> dict[str, Any]:
-    size = round((pick.disk_gb or 0) * GIB)
+    size = catalogue_bytes(pick) or 0
     missing = adapter.installed(pick, settings)
     cached = adapter.cached_bytes(pick, settings) if missing else 0
     state = "partial" if cached else "todo" if missing else "done"
@@ -125,6 +126,41 @@ def _model_item(
     if state == "partial":
         item["cached_bytes"] = cached
     return item
+
+
+def _to_download(item: Mapping[str, Any]) -> int:
+    """Bytes of an item that are still to come."""
+    if item["state"] == "done":
+        return 0
+    return max(0, item["size_bytes"] - item.get("cached_bytes", 0))
+
+
+def too_old(pick: Pick, found: Install) -> bool:
+    """Whether the installed backend is not known to run *pick*: it is older than the
+    oldest that does, or its version could not be read."""
+    if not (pick.min_backend_version and found.found):
+        return False
+    if not found.version:
+        return True
+    return version_tuple(found.version) < version_tuple(pick.min_backend_version)
+
+
+def update_hint(found: Install, picks: list[Pick], releases_url: str) -> str:
+    """What updating the installed backend would allow of the chat *picks*, and
+    where the new one is."""
+    newest = max((p.min_backend_version for p in picks), key=version_tuple)
+    names = " and ".join(p.name for p in picks)
+    where = _found_at(found.path)
+    at = f" ({releases_url})" if releases_url else ""
+    if not found.version:
+        return (
+            f"{found.name} ({where}) cannot be used for {names}: its version could "
+            f"not be read, and {newest} or later is needed{at}."
+        )
+    return (
+        f"Updating {found.name} {found.version} ({where}) to {newest} "
+        f"or later{at} would allow {names}."
+    )
 
 
 def _refusal(
@@ -171,6 +207,7 @@ def build(
     plans = {k: p for k, a in adapters.items() if (p := a.install_plan(macos))}
     limits = {"floor_pct": settings.floor_pct, "min_pct": settings.min_pct}
     no_brew: list[Pick] = []  # fit this Mac's memory, and lack only Homebrew
+    outdated: list[Pick] = []  # fit this Mac's memory, and need a newer backend
 
     def gettable(pick: Pick) -> bool:
         """``get`` can finish it: it has files to download, or the model is here."""
@@ -180,6 +217,9 @@ def build(
     def runs_here(pick: Pick) -> bool:
         install = plans.get(pick.backend)
         if install is None or (pick.min_ram_gb or 0) > (machine.ram_gb or 0):
+            return False
+        if too_old(pick, installs[pick.backend]):
+            outdated.append(pick)
             return False
         if (
             install.needs_homebrew
@@ -194,37 +234,69 @@ def build(
     embedders = [
         p for p in catalog.for_role("embedding") if gettable(p) and runs_here(p)
     ]
+    hints = []
     if no_brew:
         names = " and ".join(p.name for p in no_brew if p.role == "chat")
         if names:
-            plan["reason_hint"] = f"Installing Homebrew would allow {names}."
+            hints.append(f"Installing Homebrew would allow {names}.")
+    old: dict[str, list[Pick]] = {}  # chat picks by the backend that is too old
+    for pick in outdated:
+        if pick.role == "chat":
+            old.setdefault(pick.backend, []).append(pick)
+    hints += [
+        update_hint(installs[key], picks, adapters[key].releases_url)
+        for key, picks in old.items()
+    ]
+    plan["reason_hint"] = " ".join(hints)
     if not chats:
-        plan["reason"] = "No model fits this Mac."
+        stale = " and ".join(
+            (
+                f"{installs[k].name} {installs[k].version}"
+                if installs[k].version
+                else f"{installs[k].name}: its version could not be read"
+            )
+            for k in old
+        )
+        plan["reason"] = (
+            f"No model runs on this Mac with {stale}."
+            if old
+            else "No model fits this Mac."
+        )
         return plan
+    fits = {p.id: fit.check(p, memory, **limits) for p in chats}  # this moment's
+    # By the Mac, not by this moment's memory: ``fit`` says that, and the caller shows it.
     chat = next((p for p in chats if p.id == chosen), None) if chosen else chats[0]
     if chat is None:
         plan["reason"] = f"{chosen} cannot be set up on this Mac."
         return plan
-    verdict = fit.check(chat, memory, **limits)  # this moment's, for information
     picks = [chat, *embedders[:1]]
     keys = list(dict.fromkeys(p.backend for p in picks))
     items = [_backend_item(adapters[k], plans[k], installs[k]) for k in keys]
     items += [_model_item(p, adapters[p.backend], settings, machine) for p in picks]
-    todo = [i for i in items if i["state"] != "done"]
-    download = sum(max(0, i["size_bytes"] - i.get("cached_bytes", 0)) for i in todo)
+    download = sum(map(_to_download, items))
     plan.update(
         supported=True,
         pick={
             "id": chat.id,
             "name": chat.name,
             "backend": chat.backend,
-            "fit": verdict.verdict,
+            "fit": fits[chat.id].verdict,
+            "summary": chat.summary,
         },
         items=items,
         download_bytes=download,
         enough_disk=machine.free_gb * GIB >= download + MARGIN_BYTES,
         alternatives=[
-            {"id": p.id, "name": p.name, "backend": p.backend}
+            {
+                "id": p.id,
+                "name": p.name,
+                "backend": p.backend,
+                "summary": p.summary,
+                "size_bytes": _to_download(
+                    _model_item(p, adapters[p.backend], settings, machine)
+                ),
+                "fit": fits[p.id].verdict,
+            }
             for p in chats
             if p is not chat
         ],

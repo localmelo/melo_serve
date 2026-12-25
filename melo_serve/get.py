@@ -2,8 +2,9 @@
 
 A backend that is not on this Mac is installed first (``melo_serve.installer``: the
 pinned oMLX DMG into ``~/Applications``, Splash through Homebrew); one that is there,
-at any version, is left alone. Model files go to ``<hf_home>/hub`` (no ``local_dir``), where the backends look
-for them; Xet, the hub's transfer layer, keeps a chunk cache in ``<hf_home>/xet``.
+at any version, is left alone, and a run with a pick that needs a newer one is
+refused. Model files go to ``<hf_home>/hub`` (no ``local_dir``), where the backends
+look for them; Xet, the hub's transfer layer, keeps a chunk cache in ``<hf_home>/xet``.
 A pick that is already complete is skipped, so every run is safe to repeat. Each
 outcome is one line from a closed set, and ``--json`` prints the same lines as JSON
 events (``item``, ``state``, ``done_bytes``, ``total_bytes``, ``line``) for a client
@@ -148,17 +149,25 @@ def _lock_busy(fd: int) -> str | None:
 
 
 def _progress_class(tick: Callable[[int], None]) -> type:
-    """A tqdm that draws nothing; each update ticks with the bytes that came, if any
-    (progress, and the stop check). The hub's other bars count files."""
+    """A tqdm that draws nothing; each update ticks with the bytes this bar has counted
+    (progress, and the stop check). The hub's other bars count files.
+
+    The hub feeds two byte bars from the same files, what came over the network and what
+    was put together from it, so a download's progress is one bar's count, not their sum.
+    """
     from huggingface_hub.utils import tqdm
 
     class Ticker(tqdm):  # type: ignore[misc]
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             self.counts_bytes = kwargs.get("unit") == "B"
+            self.came, self.lock = 0, threading.Lock()  # several threads feed one bar
             super().__init__(*args, **{**kwargs, "disable": True})
 
         def update(self, n: float | None = 1) -> bool | None:
-            tick(int(n or 0) if self.counts_bytes else 0)
+            if self.counts_bytes:
+                with self.lock:
+                    self.came += int(n or 0)
+            tick(self.came)
             return super().update(n)
 
     return Ticker
@@ -370,15 +379,33 @@ def _backends_to_install(
     """The picks' backends in order, each with what was found and, when it is missing,
     how to install it; the found part is None for one the person chose to skip.
 
-    Nothing is installed yet: None comes back when one cannot be, so a run that would
-    stop halfway is refused before it starts.
+    Nothing is installed yet: None comes back when one cannot be, or when the one that
+    is there is too old for a pick, so a run that would stop halfway, or end in a model
+    that does not start, is refused before it starts. A skipped model needs nothing.
     """
     macos = plan_module.version_tuple(plan_module.macos_version())
     backends: dict[str, tuple[Install | None, InstallPlan | None]] = {}
     refused = False
     for key in dict.fromkeys(p.backend for p in picks):
         adapter = adapters[key]
-        found = None if f"backend:{key}" in skip else adapter.detect(settings)
+        skipped = f"backend:{key}" in skip
+        needs = [
+            p
+            for p in picks
+            if p.backend == key
+            and p.min_backend_version
+            and f"model:{p.id}" not in skip
+        ]
+        there = adapter.detect(settings) if needs or not skipped else None
+        old = [p for p in needs if there and plan_module.too_old(p, there)]
+        if there and old:
+            hint = plan_module.update_hint(there, old, adapter.releases_url)
+            why = hint.rstrip(".")
+            line = f"failed: {why}; {NOTHING}"
+            _note(out, f"backend:{key}", adapter.name, "failed", line)
+            refused = True
+            continue
+        found = None if skipped else there
         if found is None or found.found:
             backends[key] = (found, None)
             continue
@@ -485,14 +512,15 @@ def _download(
         return f"Stopped at {fit.size_text(finished())} / {fit.size_text(total)}. The {KEPT}."
 
     start, lock = finished(), threading.Lock()
-    seen = {"at": 0.0, "bytes": start, "came": start}
+    # ``there``: finished before the repo that is downloading now.
+    seen = {"at": 0.0, "bytes": start, "came": start, "there": start}
 
     def tick(came: int) -> None:  # runs in the hub's download threads
         if stop.event.is_set() or out.gone:
             raise _Cancelled
         now = time.monotonic()
         with lock:
-            seen["came"] += came
+            seen["came"] = max(seen["came"], seen["there"] + came)
             if now - seen["at"] < out.every:
                 return
             # Xet holds gigabytes in memory before it writes: the disk lags behind.
@@ -510,6 +538,7 @@ def _download(
         for repo in adapter.hub_files(pick):
             if stop.event.is_set():  # a stop between two repos is the same stop
                 raise _Cancelled
+            seen["there"] = finished()
             snapshot_download(
                 repo_id=repo.repo,
                 allow_patterns=list(repo.files) or None,

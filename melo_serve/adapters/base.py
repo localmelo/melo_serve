@@ -44,12 +44,24 @@ def hf_snapshot(repo: str, hf_home: str) -> Path | None:
 
 def snapshot_files(repo: HubRepo, hf_home: str) -> dict[str, Path] | None:
     """The files of *repo*'s local snapshot that its pick needs, by name in the repo
-    (``IQ3_XXS/x.gguf``); None without a snapshot. A link to a missing blob is listed."""
+    (``IQ3_XXS/x.gguf``); None without a snapshot. A link to a missing blob is listed.
+    """
     snapshot = hf_snapshot(repo.repo, hf_home)
     if snapshot is None:
         return None
     found = {p.relative_to(snapshot).as_posix(): p for p in snapshot.rglob("*")}
     return {n: p for n, p in found.items() if repo.matches(n) and not p.is_dir()}
+
+
+def listed_length(reply: object, key: str, model: str, field: str) -> int | None:
+    """The positive int under *field* in the entry with the id *model* of the list
+    under *key* in a backend's reply, else None."""
+    entries = reply.get(key) if isinstance(reply, dict) else None
+    for entry in entries if isinstance(entries, list) else ():
+        if isinstance(entry, dict) and entry.get("id") == model:
+            length = entry.get(field)
+            return length if type(length) is int and length > 0 else None
+    return None
 
 
 def _repo_bytes(repo: HubRepo, hf_home: str, include_partial: bool) -> int:
@@ -66,6 +78,17 @@ def _repo_bytes(repo: HubRepo, hf_home: str, include_partial: bool) -> int:
     except OSError:
         pass
     return total
+
+
+@dataclass(frozen=True)
+class Problem:
+    """Why a pick cannot load: the English *text* (kept for old readers), a fixed
+    *code* and its numeric *args* (documented in the README) for a client that words
+    it itself."""
+
+    code: str
+    text: str
+    args: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -108,6 +131,7 @@ class Adapter(abc.ABC):
     default_command: tuple[str, ...] = ()
     known_paths: tuple[str, ...] = ()  # where it lives when PATH does not reach it
     install_hint = ""
+    releases_url = ""  # where a newer one is published
     tested_versions: tuple[str, ...] = ()
     ready_path = "/health"  # answers 200 once requests are served
 
@@ -124,6 +148,15 @@ class Adapter(abc.ABC):
     def release_path(self, pick: Pick) -> str:
         """The POST that frees *pick*'s memory and keeps the process; "" for none."""
         return ""
+
+    def context_path(self) -> str:
+        """The GET whose JSON reply tells each model's context window; "" for none."""
+        return ""
+
+    def context_length(self, reply: object, pick: Pick) -> int | None:
+        """*pick*'s context window in the reply of ``context_path()``: a positive int
+        the backend gave, else None. Never a guess."""
+        return None
 
     def detect(self, settings: Settings) -> Install:
         """Whether the backend is installed, and its version; no network."""
@@ -180,8 +213,18 @@ class Adapter(abc.ABC):
         return {"Authorization": f"Bearer {key}"} if key else {}
 
     @abc.abstractmethod
+    def diagnose(self, pick: Pick, settings: Settings) -> Problem | None:
+        """None when *pick*'s model is on this Mac, else why it cannot load."""
+
     def installed(self, pick: Pick, settings: Settings) -> str:
         """``""`` when *pick*'s model is on this Mac, else why it cannot load."""
+        found = self.diagnose(pick, settings)
+        return found.text if found else ""
+
+    def model_files(self, pick: Pick, settings: Settings) -> list[Path]:
+        """The files a downloaded *pick* loads, as real paths (links followed); none
+        when it is not downloaded. ``melo-serve list`` adds their sizes up."""
+        return []
 
     @abc.abstractmethod
     def launch(

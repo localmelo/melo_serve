@@ -6,7 +6,8 @@ backend's own management API (oMLX's ``/admin``) stays closed. Bodies and replie
 pass through unchanged, streamed, except that a request's ``model`` is set to the
 role's served name (an alias or stray spaces still reach the right model) and the
 backend's key is added. ``/v1/models`` and ``/v1/models/status`` list only what is
-served, and say which model reads pictures.
+served, and say which model reads pictures; the status of an oMLX chat model also
+carries the context window its backend reports.
 
 aiohttp both serves and relays: in front of one fake backend a minimal aiohttp
 proxy costs 0.31 ms of CPU per request, as much as a plain threaded proxy, where
@@ -191,7 +192,12 @@ def build(engine: Engine) -> web.Application:
         return web.json_response({"object": "list", "data": data})
 
     async def status(request: web.Request) -> web.StreamResponse:
-        """oMLX's model status: what localmelo reads to find the loaded models."""
+        """oMLX's model status: what localmelo reads to find the loaded models.
+
+        The chat model's entry adds ``max_context_window``: the number its backend
+        reports now, when it reports a positive one (the embedding's has none).
+        """
+        window = await engine.context_length("chat")
         entries = [
             {
                 "id": pick.served_name,
@@ -202,6 +208,7 @@ def build(engine: Engine) -> web.Application:
                 "loaded": loaded,
                 "engine": pick.backend,
                 "source": pick.source,
+                **({"max_context_window": window} if window and role == "chat" else {}),
             }
             for role, pick, loaded, vision in listed(engine)
         ]

@@ -24,7 +24,7 @@ melo-serve doctor                                  # what is installed
 
 ```bash
 melo-serve list          # the picks on this Mac, with their fit
-melo-serve use 27b       # serve Qwen3.8 27B for chat
+melo-serve use qwen4     # serve Qwen4 35B-A3B for chat
 melo-serve               # what is served
 melo-serve stop          # stop the models and melo_serve
 melo-serve install       # start at login
@@ -48,9 +48,29 @@ Then point any OpenAI-compatible client at `http://127.0.0.1:8321/v1`.
 
 ## Picks
 
-A pick is a model on a backend, with a short name: `27b`, `flash-next`, `8b`, `4b`
-and `embed` are built in. A `picks.toml` in `~/.cache/melo_serve` adds models of
-your own, in the same format as [the built-in list](melo_serve/picks.toml). An entry with a built-in id replaces that pick whole, aliases and sizes included, because a changed source makes the built-in sizes wrong; give such an entry every field you want.
+A pick is a model on a backend, with a short name. Built in, the recommended chat model first:
+
+| Name | Model | Download | Needs |
+|---|---|---|---|
+| `qwen4` | Qwen4 35B-A3B: fast | 35 GB | 32 GB of memory, oMLX 0.8.5 or later |
+| `glimmer` | Muse Glimmer 1.5 30B: stronger at long tasks, slower | 20 GB | 32 GB of memory, oMLX 0.8.8 or later |
+| `flash-next` | Qwen3.8 Flash-Next: fastest; best run alone | 78 GB | 96 GB of memory, Splash |
+| `embed` | Qwen3 Embedding 0.6B: memory embeddings | 1.2 GB | |
+
+No built-in chat model runs on a Mac with less than 32 GB.
+
+With the default settings, a model loads only when enough memory is free:
+
+- Qwen4 35B-A3B wants at least 75% of memory free on a 32 GB Mac and 52% on a 48 GB Mac, counted with its
+  12.8 GB table left on the disk (where oMLX keeps the table in memory, the model takes that much more).
+- Muse Glimmer 1.5 30B wants at least 68% of memory free on a 32 GB Mac and 47% on a 48 GB Mac.
+
+A `picks.toml` in `~/.cache/melo_serve` adds models of your own, in the same format as [the built-in
+list](melo_serve/picks.toml). An entry with a built-in id replaces that pick whole, aliases and sizes included, because
+a changed source makes the built-in sizes wrong; give such an entry every field you want. A `picks.toml` that cannot be
+used (an entry without its `role`, `backend` or `source`, or a name that two picks have) ends the command with one line
+that says why, and exit code 2. A saved choice of a pick that no longer exists gives way to
+the one `config.toml` names; without one the role has no model until `melo-serve use <pick>` chooses one.
 
 ## Settings
 
@@ -62,7 +82,7 @@ idle_release = "10m"      # free a model's memory after this long without reques
 hf_home = "~/models/hf"   # the Hugging Face cache (else $HF_HOME)
 
 [picks]                   # what is served when nothing was served before
-chat = "27b"
+chat = "qwen4"
 embedding = "embed"
 
 [hooks]                   # shell commands around loads; non-zero refuses the load
@@ -95,7 +115,7 @@ Bodies and replies pass through unchanged and streamed. A request's `model` may 
 | `melo.generation` | the current generation (see State) |
 | `melo.loaded` | the model is in memory now; it loads at its first request |
 
-`GET /v1/models/status` answers oMLX's shape, `{"models": [...]}`, one entry per served model: `id`, `model_alias`, `model_type` (`vlm`, `llm` or `embedding`), `loaded`, `engine` (the backend) and `source`.
+`GET /v1/models/status` answers oMLX's shape, `{"models": [...]}`, one entry per served model: `id`, `model_alias`, `model_type` (`vlm`, `llm` or `embedding`), `loaded`, `engine` (the backend) and `source`. The chat model's entry also has `max_context_window` when its backend reports one: the context length it runs the model with now, asked of the backend at each request (one call, at most 0.5 s) and never stored. It is left out, with the entry otherwise as above, when the model is not running, or the backend does not answer in time or does not report a positive whole number; the embedding model's entry never has it.
 
 `GET /health` answers `{"status": "ok", "service": "melo_serve", "version", "state"}`; `state` is `ready`, `switching`, `degraded` (a model failed) or `stopped`.
 
@@ -122,7 +142,7 @@ A request that finds its model unloaded starts it, and can fail with the load er
 ```json
 {
   "schema": "melo_serve.state/1",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "generation": 3,
   "status": "ready",
   "updated_at": "2026-11-05T02:30:37-05:00",
@@ -130,11 +150,11 @@ A request that finds its model unloaded starts it, and can fail with the load er
   "service": {"login": true},
   "roles": {
     "chat": {
-      "pick": "qwen3.8-27b-splash", "short": "27b", "name": "Qwen3.8 27B",
-      "model": "Qwen3.8-27B-Q4KM-splash", "backend": "splash", "backend_name": "Splash",
+      "pick": "qwen4-35b-a3b-omlx", "short": "qwen4", "name": "Qwen4 35B-A3B",
+      "model": "Qwen4-35B-A3B-oQ4e-mtp", "backend": "omlx", "backend_name": "oMLX",
       "status": "ready", "loaded": true, "caps": ["tools", "vision", "reasoning"],
       "dims": null, "since": "2026-11-05T02:20:00-05:00", "error": "",
-      "retired": ["Qwen3-8B-4bit"],
+      "retired": ["Muse-Glimmer-1.5-30B-MLX-4bit"],
       "process": {"pid": 51920, "started_at": 1793860800.0}
     },
     "embedding": null
@@ -157,40 +177,41 @@ The values are illustrative. A role is `null` when no pick is chosen. The top-le
   "machine": {"chip": "Apple M5 Max", "arch": "arm64", "ram_gb": 128, "macos": "27.2", "macos_build": "26B123",
               "free_gb": 83.0, "hf_home": "~/models/huggingface", "hf_home_from": "env", "homebrew": true},
   "supported": true, "reason": "", "reason_hint": "",
-  "pick": {"id": "qwen3.8-27b-splash", "name": "Qwen3.8 27B", "backend": "splash", "fit": "estimate"},
+  "pick": {"id": "qwen4-35b-a3b-omlx", "name": "Qwen4 35B-A3B", "backend": "omlx", "fit": "estimate", "summary": "fast"},
   "items": [
-    {"id": "backend:omlx", "kind": "backend", "name": "oMLX 0.7.3", "via": "dmg", "size_bytes": 881239063,
-     "dest": "~/Applications/oMLX.app", "state": "todo", "sha256": "2acfde41…", "file": "oMLX-0.7.3-macos26-27.dmg"},
-    {"id": "model:qwen3.8-27b-splash", "kind": "model", "name": "Qwen3.8 27B", "via": "huggingface", "size_bytes": 22764000000,
-     "dest": "~/models/huggingface", "state": "partial", "role": "chat", "backend": "splash", "cached_bytes": 14100000000}
+    {"id": "backend:omlx", "kind": "backend", "name": "oMLX 0.8.9", "via": "dmg", "size_bytes": 405651272,
+     "dest": "~/Applications/oMLX.app", "state": "todo", "sha256": "a8d48a76…", "file": "oMLX-0.8.9-macos26-27.dmg"},
+    {"id": "model:qwen4-35b-a3b-omlx", "kind": "model", "name": "Qwen4 35B-A3B", "via": "huggingface", "size_bytes": 35200000000,
+     "dest": "~/models/huggingface", "state": "partial", "role": "chat", "backend": "omlx", "cached_bytes": 14100000000}
   ],
-  "download_bytes": 9545239063, "enough_disk": true,
-  "alternatives": [{"id": "qwen3-8b-omlx", "name": "Qwen3 8B", "backend": "omlx"}]
+  "download_bytes": 21505651272, "enough_disk": true,
+  "alternatives": [{"id": "muse-glimmer-1.5-30b-omlx", "name": "Muse Glimmer 1.5 30B", "backend": "omlx",
+                    "summary": "stronger at long tasks, slower", "size_bytes": 19500000000, "fit": "estimate"}]
 }
 ```
 
 [`tests/fixtures/plan.v1.json`](tests/fixtures/plan.v1.json) is a complete example, and a test keeps the real output to its keys and types.
 
 - `machine.hf_home_from` says where the cache folder comes from: `config` (the `hf_home` setting), `env` (`HF_HOME`) or `default`. `free_gb` is the free space on the cache's volume. Paths are shown with `~`.
-- `supported` is `false` when no pick can run: an Intel Mac, less memory than the smallest model needs, a macOS no backend supports, or no pick whose backend can run here. `reason` then says why, in one line, and `pick` is `null`. `reason_hint` is set when something would help: with no Homebrew, the Splash models drop out and it says installing Homebrew would allow them.
+- `supported` is `false` when no pick can run: an Intel Mac, less memory than the smallest model needs, a macOS no backend supports, or no pick whose backend can run here. `reason` then says why, in one line, and `pick` is `null`. `reason_hint` is set when something would help: with no Homebrew, the Splash models drop out and it says installing Homebrew would allow them; with an installed backend older than a model needs (`min_backend_version` in `picks.toml`), or one whose version cannot be read, that model drops out and it says which version would allow it and, for oMLX, where it is published. Nothing installed is replaced.
 - `--pick PICK` plans that chat pick instead, with its own backends, sizes and states; the recommended one then moves to `alternatives`. A pick that cannot be set up here gives `supported: false` and a `reason`.
-- `pick` is the first chat pick, in `picks.toml` order, that `get` can finish (it has files to download, or its model is already on this Mac), that fits the Mac's memory (`min_ram_gb`) and whose backend can run on this macOS (Splash needs macOS 26.4 or later and Homebrew; oMLX needs macOS 15, or 26 and later). It goes by the Mac, not by how much memory is free at this moment, so a busy Mac is not sent a smaller model for good. `pick.fit` is this moment's verdict from the fit check (`fits`, `estimate`, `alone`, `too_big` or `unknown`), for information only: the load step checks again. `alternatives` are the other chat picks that pass the same rules.
-- `items` are the pick's backend, the embedding model's backend (when it differs), the chat model and the embedding model, each with a `state` of `done`, `partial` (`cached_bytes` is what is already in the cache) or `todo`. `size_bytes` of a model is the catalog's `disk_gb`.
+- `pick` is the first chat pick, in `picks.toml` order, that `get` can finish (it has files to download, or its model is already on this Mac), that fits the Mac's memory (`min_ram_gb`), whose installed backend, if any, is known to be as new as it needs (`min_backend_version`), whose backend can run on this macOS (Splash needs macOS 26.4 or later and Homebrew; oMLX needs macOS 15, or 26 and later). It goes by the Mac, not by how much memory is free at this moment, so a busy Mac is not sent another model for good. `fit`, on `pick` and on each of `alternatives`, is this moment's verdict from the fit check (`fits`, `estimate`, `alone`, `too_big` or `unknown`): with `too_big` a load would be refused now, so say it before a download; the load step checks again. `alternatives` are the other chat picks that pass the same rules. `pick.summary` and each alternative's `summary` are one line about the model, and an alternative's `size_bytes` is what is still to download for its model, its backend not counted (0 when the model is there).
+- `items` are the pick's backend, the embedding model's backend (when it differs), the chat model and the embedding model, each with a `state` of `done`, `partial` (`cached_bytes` is what is already in the cache) or `todo`. `size_bytes` of a model is the catalog's `disk_gb` times 10^9.
 - `download_bytes` adds up the items not `done`, less `cached_bytes`. `enough_disk` is `free_gb` of the cache's volume at least that plus 5 GiB.
 
 ### Get
 
-`melo-serve get <pick…> --json` sets up those picks (an id, alias or served name from `melo-serve list -a`) and prints one JSON object per line. Without `--json` it prints a progress line and the same closing lines as text. It installs a pick's backend first. oMLX: the pinned DMG for this macOS is downloaded into melo_serve's `downloads` folder, its size and sha256 are checked against the values pinned in melo_serve (a file that does not match is deleted), the app is copied to `~/Applications/oMLX.app.new`, must pass `codesign --verify`, and only then takes its place as `~/Applications/oMLX.app`; no `sudo`, no password. Splash: `brew install incoai/tap/splash` with Homebrew's auto-update off; Homebrew must already be there (its output goes to `logs/brew.log` in melo_serve's folder). A backend that is already installed, at any version, is left alone. `--skip ITEM` leaves an item out of the run and can be repeated: `backend:<key>` (`backend:omlx`, `backend:splash`) or `model:<pick id>`; anything that is not an item of the run is refused. What a pick downloads: an oMLX model is its whole Hugging Face repo; a Splash pick lists its repos in `picks.toml` as `[[pick.hub]]` tables with a `repo` and, optionally, `files` (patterns such as `IQ3_XXS/*`; none means every file), so the other quantizations in a repo are not downloaded. A Splash pick in your own `picks.toml` without `[[pick.hub]]` is not downloaded by `get`: it is refused with exit 2 unless its model is already in Splash's models folder. Splash needs no second copy: the first load of a Splash model prepares it from the Hugging Face cache with links, and the cache stays the only copy. Model files go into `<hf_home>/hub`, the Hugging Face cache, never a project folder; Xet, the Hub's transfer layer, keeps its chunk cache beside it in `<hf_home>/xet`, which the free-space check does not count. `HF_HOME` is honoured, `--hf-home PATH` picks another folder, and `~` and relative paths are made absolute. `get` turns the Hub's telemetry off for itself (`HF_HUB_DISABLE_TELEMETRY=1`). Run it again after any stop or failure: a DMG download that was stopped continues from where it stopped (with a `Range` request; a server that ignores it starts the file again), and finished model files are kept and a model that is complete is skipped, but a model file cut short starts again, because the Hub does not resume inside a file across runs.
+`melo-serve get <pick…> --json` sets up those picks (an id, alias or served name from `melo-serve list -a`) and prints one JSON object per line. Without `--json` it prints a progress line and the same closing lines as text. It installs a pick's backend first. oMLX: the pinned DMG for this macOS is downloaded into melo_serve's `downloads` folder, its size and sha256 are checked against the values pinned in melo_serve (a file that does not match is deleted), the app is copied to `~/Applications/oMLX.app.new`, must pass `codesign --verify`, and only then takes its place as `~/Applications/oMLX.app`; no `sudo`, no password. Splash: `brew install incoai/tap/splash` with Homebrew's auto-update off; Homebrew must already be there (its output goes to `logs/brew.log` in melo_serve's folder). A backend that is already installed, at any version, is left alone; when it is too old for a pick of the run (`min_backend_version`), or its version cannot be read, the run is refused before anything is downloaded, with the sentence `plan` gives, also with `--skip backend:<key>`. A model the person skips is not checked. `--skip ITEM` leaves an item out of the run and can be repeated: `backend:<key>` (`backend:omlx`, `backend:splash`) or `model:<pick id>`; anything that is not an item of the run is refused. What a pick downloads: an oMLX model is its whole Hugging Face repo; a Splash pick lists its repos in `picks.toml` as `[[pick.hub]]` tables with a `repo` and, optionally, `files` (patterns such as `IQ3_XXS/*`; none means every file), so the other quantizations in a repo are not downloaded. A Splash pick in your own `picks.toml` without `[[pick.hub]]` is not downloaded by `get`: it is refused with exit 2 unless its model is already in Splash's models folder. Splash needs no second copy: the first load of a Splash model prepares it from the Hugging Face cache with links, and the cache stays the only copy. Model files go into `<hf_home>/hub`, the Hugging Face cache, never a project folder; Xet, the Hub's transfer layer, keeps its chunk cache beside it in `<hf_home>/xet`, which the free-space check does not count. `HF_HOME` is honoured, `--hf-home PATH` picks another folder, and `~` and relative paths are made absolute. `get` turns the Hub's telemetry off for itself (`HF_HUB_DISABLE_TELEMETRY=1`). Run it again after any stop or failure: a DMG download that was stopped continues from where it stopped (with a `Range` request; a server that ignores it starts the file again), and finished model files are kept and a model that is complete is skipped, but a model file cut short starts again, because the Hub does not resume inside a file across runs.
 
 ```json
 {"item": "config:hf_home", "state": "done", "line": "saved hf_home = ~/models/huggingface in ~/.cache/melo_serve/config.toml"}
-{"item": "model:qwen3-8b-omlx", "state": "running", "done_bytes": 310000000, "total_bytes": 4600000000, "line": "downloading Qwen3 8B"}
-{"item": "model:qwen3-8b-omlx", "state": "done", "done_bytes": 4600000000, "total_bytes": 4600000000, "line": "downloaded Qwen3 8B into ~/models/huggingface"}
+{"item": "model:qwen4-35b-a3b-omlx", "state": "running", "done_bytes": 310000000, "total_bytes": 35221034500, "line": "downloading Qwen4 35B-A3B"}
+{"item": "model:qwen4-35b-a3b-omlx", "state": "done", "done_bytes": 35221034500, "total_bytes": 35221034500, "line": "downloaded Qwen4 35B-A3B into ~/models/huggingface"}
 ```
 
-- `item` is `backend:<key>` or `model:<pick id>`, or `config:hf_home`, `disk`, `cache:hf_home` and `get` for what is not one model. `state` is `running`, `done`, `skipped` or `failed`; `done_bytes` and `total_bytes` come with the `running` and `done` events of a model and of a DMG download (a backend's other `running` events are plain steps, such as `checked the size and sha256 of the download`). `line` is the sentence to show. A terminal gets the same text, except that skipped and failed lines start with the model's or backend's name (`Qwen3 8B: already downloaded, skipped`, `oMLX: already installed (0.7.3), skipped`), since a run can name several.
-- The closing lines are a closed set. A model: `downloaded <name> into <path>`, `already downloaded, skipped`, and `failed: <reason>; nothing was downloaded`. A backend: `installed <version> into <path>` (`~/Applications/oMLX.app`, `/opt/homebrew`), `already installed (<version>), skipped`, `installed (<version>, not a tested version), skipped`, `already installed (it did not say its version), skipped`, `skipped (you chose to skip it)`, and `failed: <reason>; nothing was installed`; a failed DMG download whose part is kept says to run the same command again to continue. When a failure leaves finished files in the cache, the end of the line says so and says to run the same command again. A stop ends with `Stopped at 1.0 GB / 4.6 GB. The finished files are kept; run the same command again to download the rest.` (state `failed`, exit code 130); a stop while a backend installs says `Stopped while installing oMLX. Run the same command again to continue.` and keeps the DMG part; a second SIGINT or SIGTERM exits at once with that same line. Paths in the lines are shown with `~`.
-- Exit codes: `0` done, `1` failed (a backend install, a download, the size check or saving `hf_home` failed), `2` cannot start (an unknown pick, an unknown `--skip` item, a pick with no files to download (a local folder, or a Splash pick without `[[pick.hub]]`) whose model is not there, `HF_HUB_CACHE` set to somewhere other than `<hf_home>/hub`, a backend that cannot be installed here: an Intel Mac, Splash without Homebrew, a macOS too old for it, an `oMLX.app` that is in the way and not a working oMLX, a `~/Applications` that cannot be written, or a `command` in `config.toml` that is gone, or less free space than the download plus 5 GiB on the cache's volume, where the DMG and the app count for the home volume; nothing is installed or downloaded, though melo_serve's own folder and `get.lock` were made first), `75` another `get` is running (`another download is running (pid N)`), `130` stopped by SIGINT, SIGTERM or SIGHUP. A command that is running gets SIGTERM and 30 s to clean up, so `brew` can undo a half-installed formula; an image a killed run left attached is detached by the next run.
+- `item` is `backend:<key>` or `model:<pick id>`, or `config:hf_home`, `disk`, `cache:hf_home` and `get` for what is not one model. `state` is `running`, `done`, `skipped` or `failed`; `done_bytes` and `total_bytes` come with the `running` and `done` events of a model and of a DMG download (a backend's other `running` events are plain steps, such as `checked the size and sha256 of the download`). `line` is the sentence to show. A terminal gets the same text, except that skipped and failed lines start with the model's or backend's name (`Qwen4 35B-A3B: already downloaded, skipped`, `oMLX: already installed (0.8.9), skipped`), since a run can name several.
+- The closing lines are a closed set. A model: `downloaded <name> into <path>`, `already downloaded, skipped`, and `failed: <reason>; nothing was downloaded`. A backend: `installed <version> into <path>` (`~/Applications/oMLX.app`, `/opt/homebrew`), `already installed (<version>), skipped`, `installed (<version>, not a tested version), skipped`, `already installed (it did not say its version), skipped`, `skipped (you chose to skip it)`, `failed: <reason>; nothing was installed`, and, for one too old for a pick, `failed: Updating oMLX 0.7.3 (/Applications/oMLX.app) to 0.8.5 or later (https://github.com/jundot/omlx/releases) would allow Qwen4 35B-A3B; nothing was downloaded` (or `failed: oMLX (<path>) cannot be used for <models>: its version could not be read, and <version> or later is needed (<releases page>); nothing was downloaded`); a failed DMG download whose part is kept says to run the same command again to continue. When a failure leaves finished files in the cache, the end of the line says so and says to run the same command again. A stop ends with `Stopped at 1.0 GB / 4.6 GB. The finished files are kept; run the same command again to download the rest.` (state `failed`, exit code 130); a stop while a backend installs says `Stopped while installing oMLX. Run the same command again to continue.` and keeps the DMG part; a second SIGINT or SIGTERM exits at once with that same line. Paths in the lines are shown with `~`.
+- Exit codes: `0` done, `1` failed (a backend install, a download, the size check or saving `hf_home` failed), `2` cannot start (an unknown pick, an unknown `--skip` item, a pick with no files to download (a local folder, or a Splash pick without `[[pick.hub]]`) whose model is not there, `HF_HUB_CACHE` set to somewhere other than `<hf_home>/hub`, an installed backend too old for a pick or of unknown version, a backend that cannot be installed here: an Intel Mac, Splash without Homebrew, a macOS too old for it, an `oMLX.app` that is in the way and not a working oMLX, a `~/Applications` that cannot be written, or a `command` in `config.toml` that is gone, or less free space than the download plus 5 GiB on the cache's volume, where the DMG and the app count for the home volume; nothing is installed or downloaded, though melo_serve's own folder and `get.lock` were made first), `75` another `get` is running (`another download is running (pid N)`), `130` stopped by SIGINT, SIGTERM or SIGHUP. A command that is running gets SIGTERM and 30 s to clean up, so `brew` can undo a half-installed formula; an image a killed run left attached is detached by the next run.
 - When `config.toml` has no `hf_home`, `get` saves the folder it used there, since the login item has no shell environment; the other lines of the file stay as they are. `--hf-home PATH` saves that folder instead.
 - The size check asks Hugging Face for the exact size, before the first byte, so `get` needs the network, and nothing else here does. Only one `get` runs at a time (`get.lock` in melo_serve's folder).
 
@@ -210,7 +231,7 @@ client = httpx.Client(
 | Call | Body | Answers |
 |---|---|---|
 | `GET /state` | | the state JSON |
-| `GET /picks` | | `{"memory": {"total_gb", "free_pct"} or null, "picks": [...]}` |
+| `GET /picks` | | `{"memory": {"total_gb", "free_pct"} or null, "machine": {...}, "picks": [...]}` |
 | `POST /switch` | see below | see below |
 | `POST /up` | `{"role": "chat"}` (`chat` or `embedding`; default `chat`) | loads that role's pick if it is not ready, then the state JSON; `400` `bad_request` for another role |
 | `POST /stop` | | `{"stopping": true}`; stops the models and melo_serve |
@@ -220,11 +241,45 @@ One pick in `GET /picks`:
 | Field | Meaning |
 |---|---|
 | `id`, `short`, `name`, `role`, `backend`, `model` | identity; `model` is the served name, `short` the name to type |
-| `summary`, `disk_gb`, `mem_gb`, `load_s`, `decode_tps`, `caps` | description and sizes (a number may be `null`) |
+| `summary`, `disk_gb`, `mem_gb`, `load_s`, `decode_tps`, `caps` | description and sizes (a number may be `null`); `disk_gb` is decimal gigabytes (10^9 bytes), as Hugging Face and macOS show them, and `mem_gb` is counted against total memory in 2^30-byte units, as the fit check does |
 | `backend_name` | the backend's display name |
 | `current` | this is the role's pick now |
 | `problem` | why it cannot load (not downloaded, ...), or `""` |
+| `problem_code`, `problem_args` | the same reason as a fixed code with numeric arguments, for a client that words it itself (below); `null` and `{}` when nothing is wrong |
+| `disk_bytes`, `disk_exact` | the size on disk: when the pick is downloaded, its real files, links followed and each file counted once (`disk_exact` `true`); else the catalog's `disk_gb` times 10^9 (`false`); `disk_bytes` is always plain bytes, or `null` when the catalog has none |
 | `fit` | `{"verdict", "need_gb", "after_pct", "measured", "reason"}`; `verdict` is `fits`, `alone`, `estimate`, `too_big` or `unknown`, and only `too_big` is refused |
+
+`machine` in `GET /picks` holds what an overview of memory and disk needs. A field that cannot be read is `null`; every number is a plain number, never text.
+
+| Field | Meaning |
+|---|---|
+| `memory` | `{"total_bytes", "free_bytes", "free_pct"}`: the numbers the fit check reads (`free_pct` is `memory_pressure -Q`'s free percentage, `free_bytes` is `total_bytes` times it); `null` when unknown |
+| `served` | `{"chat": S, "embedding": S}`; each `S` is `null` for a role with no pick, else `{"pick", "mem_gb", "measured", "loaded"}`: the pick's id, the memory it takes (the catalog's `mem_gb`, else estimated from its size, `null` when neither), whether that figure was measured on a Mac of this memory class, and whether the model is in memory now (a model freed after `idle_release` is not) |
+| `disk` | `{"path", "total_bytes", "free_bytes", "models_bytes"}`: the volume that holds the Hugging Face cache (`path` is the cache's folder, or its nearest existing parent), and the bytes all downloaded picks use together, each file counted once even when two picks share it; `null` when the volume cannot be read |
+
+`problem_code` is set in two groups. A pick that cannot load at all has `problem` text as well and one of these codes:
+
+| Code | `problem_args` | Meaning |
+|---|---|---|
+| `backend_missing` | | melo_serve has no backend of that name |
+| `bad_source` | | a Splash pick whose `source` is not `OWNER/REPO[:VARIANT]` |
+| `not_downloaded` | | the model is not on this Mac yet |
+| `folder_missing` | | the folder of a local oMLX pick does not exist |
+| `no_config` | | the model folder has no `config.json` |
+| `no_weights` | | the model folder has no weight files |
+| `index_unreadable` | | the weight index cannot be read |
+| `partial` | `missing`, `total` | a download cut short: `missing` of `total` weight files are not there |
+
+A pick that is on this Mac (`problem` is `""`) gets a code only when the fit check has something to say, and the fit word is the same one in `fit.verdict`:
+
+| Code | `problem_args` | `fit.verdict` | Meaning |
+|---|---|---|---|
+| `too_big` | `need_gb`, `free_gb`, `after_pct` | `too_big` | would leave too little free memory; a switch is refused. `free_gb` is the memory this pick could use: the free memory now plus what the switch stops (the model served in its role), the same figure the verdict is judged on, and never more than the Mac's total memory; `after_pct` the free percentage after loading, never below 0 (the text in `fit.reason` says the same; `fit.after_pct` itself can be negative) |
+| `tight` | `need_gb`, `after_pct` | `alone` | fits, but other heavy work has to wait |
+| `memory_unknown` | | `unknown` | free memory cannot be read |
+| `size_unknown` | | `unknown` | the pick has no size to check |
+
+`fits` and `estimate` have no code. Only `too_big` is refused, and only a pick with `problem` text cannot load at all. A client words a code in its own language and shows `problem` or `fit.reason` (English) for a code it does not know; a new code may be added, none is renamed.
 
 `POST /switch` answers after the new model is ready, which can take minutes, so pass `timeout=None` (httpx defaults to 5 s). Fields:
 

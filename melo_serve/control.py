@@ -56,7 +56,7 @@ def build(engine: Engine, stop: Callable[[], None]) -> web.Application:
     async def switch(request: web.Request) -> web.StreamResponse:
         body = await _json(request)
         if not isinstance(body.get("pick"), str):
-            raise EngineError(400, "bad_request", 'name the pick: {"pick": "27b"}')
+            raise EngineError(400, "bad_request", 'name the pick: {"pick": "qwen4"}')
         drain = _optional(body, "drain_s", (int, float), "a number of seconds")
         if drain is not None and not (math.isfinite(drain) and drain >= 0):
             raise EngineError(400, "bad_request", "drain_s must be a number of seconds")

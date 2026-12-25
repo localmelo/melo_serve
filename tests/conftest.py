@@ -62,7 +62,10 @@ def fake_settings(tmp_path: Path, **extra: Any) -> settings.Settings:
 
 def fake_catalog(tmp_path: Path, record: Path) -> Catalog:
     """Two Splash chat picks, one that cannot start, one too big, an oMLX embedder."""
-    env = {"FAKE_RECORD": str(record)}
+    env = {
+        "FAKE_RECORD": str(record),
+        "FAKE_STATUS_FILE": str(tmp_path / "status.json"),
+    }
     entries = [
         {
             "id": "chat-a",
@@ -78,6 +81,7 @@ def fake_catalog(tmp_path: Path, record: Path) -> Catalog:
     for entry in entries:
         source = f"org/{entry['id']}:Q4"
         (tmp_path / "splash" / source).mkdir(parents=True)
+        (tmp_path / "splash" / source / "model.gguf").write_bytes(b"x")
         picks.append(
             pick_from_dict(
                 {"role": "chat", "backend": "splash", "source": source, "mem_gb": 4,
@@ -94,6 +98,17 @@ def fake_catalog(tmp_path: Path, record: Path) -> Catalog:
              "mem_gb": 1, "measured_ram_gb": 64, "env": env}
         )
     )  # fmt: skip
+    for name in ("chat-o", "chat-p"):  # chat on oMLX, which reports a context window
+        folder = tmp_path / "models" / name
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text("{}")
+        (folder / "model.safetensors").write_bytes(b"")
+        picks.append(
+            pick_from_dict(
+                {"id": name, "aliases": [name[-1]], "role": "chat", "backend": "omlx",
+                 "source": str(folder), "mem_gb": 4, "measured_ram_gb": 64, "env": env}
+            )
+        )  # fmt: skip
     return Catalog(picks)
 
 

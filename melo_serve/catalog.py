@@ -65,6 +65,7 @@ class Pick:
     decode_tps: float | None = None
     caps: tuple[str, ...] = ()
     min_ram_gb: int | None = None
+    min_backend_version: str = ""  # the oldest version of the backend that runs it
     args: tuple[str, ...] = ()
     env: Mapping[str, str] = field(default_factory=dict)
     hub: tuple[
@@ -156,6 +157,7 @@ def pick_from_dict(entry: Mapping[str, Any], where: str = "pick") -> Pick:
         decode_tps=_optional_number(entry, "decode_tps", where),
         caps=tuple(str(c) for c in entry.get("caps", ())),
         min_ram_gb=int(minimum) if isinstance(minimum, int | float) else None,
+        min_backend_version=str(entry.get("min_backend_version", "")),
         args=tuple(str(a) for a in entry.get("args", ())),
         env={str(k): str(v) for k, v in env.items()},
         hub=_hub_repos(entry, where),

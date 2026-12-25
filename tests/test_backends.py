@@ -28,8 +28,8 @@ from melo_serve.adapters.splash import SplashAdapter
 
 PAYLOAD = bytes(range(256)) * 2  # the "DMG"
 FILE = "oMLX-test.dmg"
-OMLX = ("4b", "--skip", "model:qwen3-4b-omlx")  # a model is not what is tested here
-SPLASH = ("27b", "--skip", "model:qwen3.8-27b-splash")
+OMLX = ("qwen4", "--skip", "model:qwen4-35b-a3b-omlx")  # no model is tested here
+SPLASH = ("fn", "--skip", "model:qwen3.8-flash-next-splash")
 
 
 @dataclass
